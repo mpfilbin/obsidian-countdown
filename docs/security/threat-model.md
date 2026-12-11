@@ -177,7 +177,7 @@ Each finding was reproduced in this run unless marked otherwise; see §9 for the
 
 **What happens.** `js-yaml` resolves anchors/aliases by *reference*, so a few hundred bytes can describe a nested array whose string form is exponentially large. `JSON_SCHEMA` does not prevent arrays or aliases. `parseConfig` then calls `String()` on the value, which flattens every reference. The result is also pushed into the DOM as the timer title (`timer-renderer.ts:24-27`).
 **Who/impact.** Anyone who can get a countdown block into a note the victim opens. Each extra level of nesting multiplies the output by the fan-out (10× in the PoC). A 294-byte block produced a 2 MB string in 34–50 ms; the cost grows geometrically, so a block of a few hundred bytes reaches gigabytes at roughly depth 9, which freezes or crashes the renderer (AS-3). Because the block is re-parsed every time the note renders, the user may be unable to open the note, or Obsidian, again without editing the file outside Obsidian.
-**Evidence.** PoC-1, depths 3→6: 2 KB → 20 KB → 200 KB → 2 MB output from 144 → 294 bytes of input. Larger depths were deliberately not run. Re-run on `js-yaml` 4.3.2 (which adds `maxDepth` and merge-key limits) gave the same result: the expansion happens in the plugin's `String()` call, not in the parser, so the upgrade does not help.
+**Evidence.** PoC-1, depths 3→6: 2 KB → 20 KB → 200 KB → 2 MB output from 144 → 294 bytes of input. Larger depths were deliberately not run. Re-run on `js-yaml` 4.3.2 (which adds `maxDepth` and merge-key limits) gave the same result: the expansion happens in the plugin's `String()` call, not in the parser, so the upgrade does not help. Re-run on `js-yaml` 5.5.1 (2026-12-11): same result, an alias-expanded block loads and flattens exactly as on 4.3.2.
 **Recommendation.** R-1.
 
 ### D-2 — Unbounded duration, and non-finite values, produce a timer that never completes and shows `Infinityd NaNh NaNm NaNs`
@@ -318,8 +318,8 @@ None. No network, storage, secrets or logging (§5.2).
 | ID | Hypothesis | Result |
 |---|---|---|
 | H-1 | A `title` or `format` containing `<img onerror=…>` or other HTML becomes live markup | **Disproved** by sink inventory (§5.2): everything goes through `text`/`setText`; unit tests exist for rendering. Depends on AS-2 |
-| H-2 | YAML custom tags (`!!js/function`, `!!python/…`) execute code or construct objects | **Disproved** (PoC-4): `js-yaml` 4 rejects unknown tags (`unknown tag !<tag:yaml.org,2002:js/function>`), and `JSON_SCHEMA` has no extended types |
-| H-3 | A `__proto__` key in the block pollutes `Object.prototype` or changes config lookups | **Disproved** (PoC-4): `js-yaml` 4 creates an own property; `({}).polluted` stayed `undefined` and `rawConfig.title` lookups were unaffected |
+| H-2 | YAML custom tags (`!!js/function`, `!!python/…`) execute code or construct objects | **Disproved** (PoC-4): `js-yaml` 4 rejects unknown tags (`unknown tag !<tag:yaml.org,2002:js/function>`), and `JSON_SCHEMA` has no extended types. Re-verified on `js-yaml` 5.5.1 (`unknown scalar tag`/`unknown mapping tag`), now covered by tests |
+| H-3 | A `__proto__` key in the block pollutes `Object.prototype` or changes config lookups | **Disproved** (PoC-4): `js-yaml` 4 creates an own property; `({}).polluted` stayed `undefined` and `rawConfig.title` lookups were unaffected. Re-verified on `js-yaml` 5.5.1 and now covered by a test |
 | H-4 | A `format` containing the literal NUL-delimited placeholder (`\0PERCENT\0`) breaks substitution or leaks data | **Disproved as a security issue**: the placeholder is only ever turned into `%`; the worst result is a cosmetic `%` in the output |
 | H-5 | A non-string `title` (object/array) is rendered unsafely | **Disproved**: `String({a:'b'})` renders as the text `[object Object]`; the only danger is size (D-1) |
 | H-6 | Regular expressions in the date parser are vulnerable to catastrophic backtracking | **Not found** at review depth (patterns are anchored and use bounded quantifiers); not fuzzed — recorded under §10 as unverified |
@@ -329,7 +329,7 @@ None. No network, storage, secrets or logging (§5.2).
 
 | Item | State at CODE_PIN |
 |---|---|
-| Runtime dependencies bundled into `main.js` | One: `js-yaml` 4.3.2. `obsidian` is external (provided by the host) |
+| Runtime dependencies bundled into `main.js` | One: `js-yaml` 5.5.1 (upgraded from 4.3.2 on 2026-12-11; it ships its own types, so `@types/js-yaml` was removed). `obsidian` is external (provided by the host). The production bundle grew by about 4 KB |
 | `npm audit --omit=dev` | **0 vulnerabilities** |
 | `npm audit` (including dev tooling) | 50 reported (1 low, 12 moderate, 37 high), all in the dev/test toolchain (Jest, ESLint/typescript-eslint and their transitive deps). Root advisories: `picomatch` ReDoS (extglobs), `minimatch` DoS, `glob` AbortSignal bypass, `ajv` `$data` ReDoS, `@babel/core` sourceMappingURL file read. Most of the 50 are the same few advisories propagated up the Jest dependency chain |
 | Reachability | None of these packages is shipped in `main.js`. They run only on a developer machine or in CI, on repository-controlled inputs (globs, configs, source maps). The realistic exposure is a malicious PR changing those inputs (X4), which §6's CI controls already assume |
@@ -365,7 +365,7 @@ None. No network, storage, secrets or logging (§5.2).
 |---|---|---|
 | V-1 | `parseConfig` finishes in bounded time and memory for any input of a given length, including YAML with aliases | **VIOLATED** (D-1) |
 | V-2 | A parsed duration is finite and below a sane maximum, or is rejected with an error | **VIOLATED** (D-2) |
-| V-3 | Only `title`, `target`, `duration`, `format` are read from the block; unknown keys are ignored | **Holds** (code); no test for `__proto__` yet |
+| V-3 | Only `title`, `target`, `duration`, `format` are read from the block; unknown keys are ignored | **Holds** (code); `__proto__` regression test in `tests/parsers/config-parser.spec.ts` (added with the `js-yaml` 5 upgrade) |
 | V-4 | No config-derived string is rendered as HTML or used as a URL | **Holds** (§5.2) |
 | V-5 | The plugin makes no network requests | **Holds** (§5.2); not enforced by a test |
 | V-6 | The plugin persists nothing and stores no secrets | **Holds** (§5.2); not enforced by a test |
@@ -380,7 +380,7 @@ None. No network, storage, secrets or logging (§5.2).
 
 | ID | Recommendation | Effort | Closes |
 |---|---|---|---|
-| R-1 | In `config-parser.ts`, only coerce scalar values: reject any `title`/`target`/`duration`/`format` that is not a string, number or boolean *before* calling `String()`; consider a small cap on `input.length` (e.g. 10 KB) and on title length. Upgrading `js-yaml` does not fix this (verified on 4.3.2) | S | D-1, V-1 |
+| R-1 | In `config-parser.ts`, only coerce scalar values: reject any `title`/`target`/`duration`/`format` that is not a string, number or boolean *before* calling `String()`; consider a small cap on `input.length` (e.g. 10 KB) and on title length. Upgrading `js-yaml` does not fix this (verified on 4.3.2 and again on 5.5.1). `js-yaml` 5 adds a `maxAliases` load option (default unlimited) that could cap alias use, but it has not been adopted | S | D-1, V-1 |
 | R-2 | In `parseDuration`, reject values above a documented maximum (e.g. 100 years) and results that are not `Number.isFinite`; in `renderTimer`, treat `Number.isNaN(targetTime)` as an invalid configuration | S | D-2, V-2 |
 | R-3 | Stop timers when their element is gone: use `MarkdownRenderChild` (`ctx.addChild`) so `onunload` calls `stop()`, and remove the handle from `activeTimers`; or have `updateDisplay` stop itself when `!container.isConnected` | M | D-3, V-7 |
 | R-4 | Enable branch protection on `master` (require PR + CI, restrict who can push), consider tag protection, and review Dependabot SHA bumps | S | E-1, E-3 |
@@ -424,3 +424,4 @@ All PoCs are local, use fake data, and were run against the built modules or thr
 | Date | CODE_PIN | Mode | Reviewer | Summary |
 |---|---|---|---|---|
 | 2026-11-18 | `4c9642aacfcf5ed369254caee5a47d9c80369ee7` (v1.2.18) | CREATE | Claude Code (for @mpfilbin) | Initial model, produced in the same change that ports the install/release scripts and the CI/release workflows. 3 Confirmed (D-1, D-2, T-1), 3 Reasoned (D-3, E-2, E-3), 1 Mitigated (E-1), 1 Accepted (E-4), 6 hypotheses disproved or not found. No plugin source changed; `scripts/uninstall.*`/`install.*` were hardened (T-1). |
+| 2026-12-11 | `f3b16df` (v1.3.0) | UPDATE | Claude Code (for @mpfilbin) | Upgraded `js-yaml` 4.3.2 → 5.5.1 (§1.1: dependency upgrade, §5.4). Differential test of both versions under the plugin's `JSON_SCHEMA` settings on 31 hostile and ordinary inputs: `__proto__`, unknown tags, duplicate keys, deep nesting and alias expansion behave the same (H-2, H-3 re-verified; D-1 unchanged). Differences: `.inf`/`.nan`/hex/octal/`~` are no longer coerced by `JSON_SCHEMA` (they stay strings, so `duration: .inf` is still rejected by the duration grammar; `title: ~` now shows `~` instead of failing with "title is required"), comment-only input and several parser error messages are worded differently. Regression tests added for these cases. No control relaxed; no threat added or removed. |

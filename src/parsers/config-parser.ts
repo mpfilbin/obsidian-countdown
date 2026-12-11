@@ -1,4 +1,4 @@
-import yaml from 'js-yaml';
+import * as yaml from 'js-yaml';
 import { ConfigValidationResult, CountdownConfig, RawCountdownConfig } from '../types';
 import { parseDuration } from './duration-parser';
 import { parseDateTime } from './datetime-parser';
