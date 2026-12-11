@@ -6,7 +6,7 @@ Thank you for your interest in contributing to this project! This document provi
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18 or higher)
+- [Node.js](https://nodejs.org/) (v20.19, v22.13, or v24 and later, as required by ESLint 10; `.nvmrc` pins the version CI uses)
 - npm (included with Node.js)
 - An [Obsidian](https://obsidian.md) vault for testing
 
