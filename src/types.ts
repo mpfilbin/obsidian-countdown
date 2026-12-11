@@ -8,6 +8,8 @@ export interface CountdownConfig {
   target?: Date;
   /** Duration in milliseconds (mutually exclusive with target) */
   duration?: number;
+  /** When a duration timer was started (only valid with duration) */
+  started?: Date;
   /** Optional strftime format string */
   format?: string;
 }
@@ -20,6 +22,7 @@ export interface RawCountdownConfig {
   title?: string;
   target?: string | Date;
   duration?: string;
+  started?: string;
   format?: string;
 }
 
@@ -27,15 +30,13 @@ export interface RawCountdownConfig {
  * Result of configuration validation
  */
 export type ConfigValidationResult =
-  | { valid: true; config: CountdownConfig }
-  | { valid: false; error: string };
+  { valid: true; config: CountdownConfig } | { valid: false; error: string };
 
 /**
  * Result of duration parsing
  */
 export type DurationParseResult =
-  | { valid: true; milliseconds: number }
-  | { valid: false; error: string };
+  { valid: true; milliseconds: number } | { valid: false; error: string };
 
 /**
  * Result of date/time parsing
