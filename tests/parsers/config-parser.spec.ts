@@ -327,4 +327,58 @@ target: broken
       if (!result.valid) expect(result.error).toContain('Invalid started date');
     });
   });
+
+  describe('hostile YAML input', () => {
+    it.each([
+      ['an .inf', '.inf'],
+      ['a .nan', '.nan'],
+      ['a hexadecimal', '0x1F'],
+      ['an octal', '0o17'],
+      ['a bare number', '300'],
+    ])('should reject %s duration instead of coercing it to a timer', (_name, value) => {
+      const result = parseConfig(`title: T\nduration: ${value}`);
+      expect(result.valid).toBe(false);
+    });
+
+    it('should ignore a __proto__ key without polluting Object.prototype', () => {
+      const result = parseConfig('title: T\nduration: 5m\n__proto__:\n  polluted: yes');
+      expect(result.valid).toBe(true);
+      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+      if (result.valid) {
+        expect(Object.keys(result.config)).not.toContain('polluted');
+      }
+    });
+
+    it.each([
+      ['!!js/function', 'title: !!js/function "function(){}"\nduration: 5m'],
+      ['!!binary', 'title: !!binary aGk=\nduration: 5m'],
+      ['!!set', 'title: T\nduration: 5m\nx: !!set {a, b}'],
+    ])('should reject the %s tag as invalid YAML', (_name, yaml) => {
+      const result = parseConfig(yaml);
+      expect(result.valid).toBe(false);
+      if (!result.valid) {
+        expect(result.error).toMatch(/^Invalid YAML syntax:/);
+      }
+    });
+
+    it('should report an error, not throw, for input that is only a comment', () => {
+      const result = parseConfig('# nothing here');
+      expect(result.valid).toBe(false);
+    });
+
+    it('should reject duplicate keys', () => {
+      const result = parseConfig('title: A\ntitle: B\nduration: 5m');
+      expect(result.valid).toBe(false);
+    });
+
+    it('should reject deeply nested collections', () => {
+      const result = parseConfig(`title: ${'['.repeat(5000)}${']'.repeat(5000)}\nduration: 5m`);
+      expect(result.valid).toBe(false);
+    });
+
+    it('should not treat the YAML 1.1 merge key as a merge', () => {
+      const result = parseConfig('base: &b {title: Merged}\n<<: *b\nduration: 5m');
+      expect(result.valid).toBe(false);
+    });
+  });
 });
