@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Method** | STRIDE per component and trust boundary, backed by a targeted threat hunt. Every "Confirmed" finding was reproduced in this run with a small proof of concept (PoC); the PoC registry is summarised in §9 |
-| **Version reviewed** | `1.2.18` (`manifest.json`) |
+| **Version reviewed** | `1.2.18` (`manifest.json`); updated for `1.3.0` (D-3 fixed, W-1 added) |
 | **CODE_PIN** | `4c9642aacfcf5ed369254caee5a47d9c80369ee7` (`master` after the dependency updates and before this change; all `file:line` citations are against `src/` at this commit) |
 | **Review date** | 2026-11-18 |
 | **Mode** | CREATE (first model) |
@@ -16,7 +16,7 @@
 
 **Purpose.** Engineers consult this before changing anything that parses note content, renders it, adds a network call or persisted state, or touches the release pipeline. It records what an attacker could do, what was actually demonstrated, and what is still open.
 
-This plugin is deliberately small: no network access, no credentials, no persisted data, no remote content. Most of the risk therefore sits in (a) parsing text that anyone who can edit a note controls, and (b) the supply chain between this repository and the `main.js` that users install. The model reflects that.
+This plugin is deliberately small: no network access, no credentials, no plugin-side persisted data, no remote content, and (since 1.3.0) one narrow, user-triggered note edit (W-1). Most of the risk therefore sits in (a) parsing text that anyone who can edit a note controls, and (b) the supply chain between this repository and the `main.js` that users install. The model reflects that.
 
 ### 1.1 When you MUST update it
 
@@ -53,9 +53,9 @@ When impact is high but a precondition is required, the finding says so in "Who 
 
 ## 2. System overview
 
-**What it is.** An Obsidian community plugin (desktop and mobile, `isDesktopOnly: false`) that registers a `countdown` Markdown code-block processor (`src/main.ts:12`). The block body is YAML (`title`, `target` or `duration`, optional `format`). The plugin parses it, then renders a title, a ticking display and, for duration timers, an Obsidian `Notice` when the timer reaches zero. A settings tab shows static help text and examples.
+**What it is.** An Obsidian community plugin (desktop and mobile, `isDesktopOnly: false`) that registers a `countdown` Markdown code-block processor (`src/main.ts:12`). The block body is YAML (`title`, `target` or `duration`, optional `started` for duration timers, optional `format`). The plugin parses it, then renders a title, a ticking display and, for duration timers, an Obsidian `Notice` when the timer reaches zero. A settings tab shows static help text and examples.
 
-**What it is not.** It makes no network requests, reads and writes no files, has no credentials or API keys, and calls neither `loadData` nor `saveData`. `obsidian` is an external (provided by the host); the only bundled runtime dependency is `js-yaml`.
+**What it is not.** It makes no network requests, reads no files, has no credentials or API keys, and calls neither `loadData` nor `saveData`. Its only write is the `started:` line a user adds to or removes from a duration block by pressing Start or Reset (W-1). `obsidian` is an external (provided by the host); the only bundled runtime dependency is `js-yaml`.
 
 **Runtime context.** The plugin runs in Obsidian's renderer with the privileges of the Obsidian process; Obsidian does not sandbox community plugins (AS-1). Users install through BRAT or a GitHub release. Vaults are frequently synced or shared (Obsidian Sync, iCloud, git, Dropbox), so **note content is not always written by the person who opens it**.
 
@@ -67,6 +67,7 @@ When impact is high but a precondition is required, the finding says so in "Who 
 | A2 | Integrity of the released `main.js`, `manifest.json`, `styles.css` | Every installer runs `main.js` with full Obsidian privileges (AS-1) |
 | A3 | Integrity of the repository's release credentials (`GITHUB_TOKEN` with `contents: write`) | Lets an attacker publish a release users will install |
 | A4 | The user's vault and plugin folder | Collateral damage from the install/uninstall scripts |
+| A6 | Integrity of the user's notes | The plugin is the only part that edits a note on its own initiative; a wrong write (wrong block, wrong file, stale line range) is silent data corruption |
 | A5 | Correctness of what the timer shows | Users rely on it to track deadlines; a wrong value is an integrity problem, not only cosmetic |
 
 There are no confidentiality assets inside the plugin itself: it holds no secrets and sends nothing anywhere.
@@ -90,10 +91,11 @@ There are no confidentiality assets inside the plugin itself: it holds no secret
 | C3 | Date/time parser | `src/parsers/datetime-parser.ts` |
 | C4 | Formatter (strftime-style) | `src/formatters/timer-formatter.ts` |
 | C5 | Renderer (DOM, interval, `Notice`) | `src/components/timer-renderer.ts` |
-| C6 | Plugin shell (processor registration, timer registry, unload) | `src/main.ts` |
+| C6 | Plugin shell (processor registration, per-block render child, unload) | `src/main.ts`, `src/components/countdown-render-child.ts` |
 | C7 | Settings tab (static help) | `src/components/settings-tab.ts` |
 | C8 | Build / CI / release | `.github/workflows/*.yml`, `.github/dependabot.yml`, `esbuild.config.mjs`, `version-bump.mjs`, `.npmrc`, `package*.json` |
 | C9 | Install / uninstall / release scripts | `scripts/*.sh`, `scripts/*.ps1` |
+| C10 | Block editor (writes `started:` into the note) | `src/block-editor.ts`, `src/block-state.ts` |
 
 ### 2.4 Data-flow diagram and trust boundaries
 
@@ -157,8 +159,9 @@ flowchart LR
 | C7 Settings tab | — | — | — | — | — | — |
 | C8 Build/CI/release | — | E-3 | — | — | — | E-1, E-2 |
 | C9 Scripts | — | T-1 | — | — | — | — |
+| C10 Block editor | — | W-1 | — | — | — | — |
 
-Repudiation and information disclosure have no findings: the plugin keeps no logs, stores nothing and sends nothing (see §5.2).
+Repudiation and information disclosure have no findings: the plugin keeps no logs, stores nothing of its own and sends nothing (see §5.2).
 
 ---
 
@@ -200,13 +203,14 @@ Each finding was reproduced in this run unless marked otherwise; see §9 for the
 |---|---|
 | **Rating** | Low |
 | **STRIDE** | Denial of service (slow resource leak) |
-| **Status** | Reasoned (AS-4) |
-| **Where** | `src/main.ts:7,41` (`activeTimers.push`, no removal), `:18-21` (only cleared on unload); `src/components/timer-renderer.ts:96-102` (`window.setInterval` stopped only through `stop()`) |
+| **Status** | **Mitigated in 1.2.24** (was Reasoned, AS-4) |
+| **Where** | *At CODE_PIN:* `src/main.ts:7,41` (`activeTimers.push`, no removal), `:18-21` (only cleared on unload); `src/components/timer-renderer.ts:96-102` (`window.setInterval` stopped only through `stop()`). *Now:* `src/components/countdown-render-child.ts`, registered by `src/main.ts` via `ctx.addChild` |
 
 **What happens.** Every time the post-processor runs (each render of a note containing a countdown block) a new 1-second interval is started and a handle appended to `activeTimers`. Nothing ties the interval's lifetime to the rendered element, so intervals for elements that are no longer in the document keep running, each calling `updateDisplay` and `formatTimeRemaining` once a second, until the plugin is unloaded.
 **Who/impact.** A note with many blocks (X1 can add hundreds), edited or re-rendered many times in a long session, accumulates timers; CPU and memory grow slowly. Duration timers that complete also call `new Notice` once per timer, so a note with many short duration blocks produces a burst of notices. This is a resource-hygiene issue more than an attack, hence Low.
 **Evidence.** Code reading only; not exercised in a real Obsidian instance.
-**Recommendation.** R-3.
+**Fix (1.2.24).** R-3 was implemented: each block registers a `CountdownRenderChild` (`MarkdownRenderChild`) whose `onunload` stops the timer, and `activeTimers` was removed. Covered by `tests/components/countdown-render-child.spec.ts` (stop on unload, idempotent, safe before load). Not yet exercised in a real Obsidian instance (AS-4).
+**Recommendation.** R-3 (done).
 
 ### T-1 — `uninstall.sh` / `uninstall.ps1` delete whatever directory `manifest.json`'s `id` points at (fixed in this change)
 
@@ -222,6 +226,30 @@ Each finding was reproduced in this run unless marked otherwise; see §9 for the
 **Evidence.** PoC-3: with a throwaway vault, the unhardened script deleted the sibling directory; the hardened script exits with `manifest.json is missing a valid plugin id` and removes nothing, and still uninstalls a legitimately named plugin.
 **Mitigation shipped.** The id must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` and must not contain `..`, in all four scripts. The PowerShell scripts could not be executed in this environment (no `pwsh`); the same check was added there but is **untested** (see §5.3 / V-10).
 **Recommendation.** Keep the check; add a CI shell test (R-6).
+
+### W-1 — Start/Reset edits the user's note: wrong-target writes, stale ranges, hostile `started` values
+
+| | |
+|---|---|
+| **Rating** | Low |
+| **STRIDE** | Tampering (integrity of the user's own note) |
+| **Status** | Mitigated (unit-tested); not exercised in a real Obsidian instance |
+| **Where** | `src/block-editor.ts` (`setStartedInBlock`), `src/block-state.ts` (`updateStartedInBlock`), `src/main.ts` (actions wired for duration timers), `src/components/timer-renderer.ts` (button) |
+
+**What happens.** Since 1.3.0 a duration timer shows a Start/Reset button. Pressing it rewrites one line (`started: <ISO>`) inside the clicked block via `vault.process`, so the countdown survives re-renders. This is the plugin's first write to user data (previously none, V-6).
+**Risks considered.**
+- *Wrong block or file.* The file comes from `ctx.sourcePath`; the line range from `ctx.getSectionInfo(el)`, which can be stale after an edit. Mitigated: the write is applied inside `vault.process` (atomic read-modify-write on current content) and `setStartedInBlock` aborts unless the opening line is a `countdown` fence, the range is valid, and the lines between the fences equal the `source` Obsidian rendered. A mismatch writes nothing and shows a `Notice`.
+- *Content injected into the note.* The only text written is `started: ` plus `Date.toISOString()` generated by the plugin. No config or note text is copied into the write; `source` is compared, never written. Existing `started` lines (including duplicates) are removed so a hostile block cannot keep several.
+- *Unrequested writes.* None: the write happens only from a click handler, never on render, tick or load. A hostile note therefore cannot make the plugin edit anything by merely being opened (X1).
+- *Unsupported containers.* Blocks nested in quotes/callouts fail the fence check and are left unchanged (user gets a `Notice`).
+- *Line endings and trailing lines.* CRLF is preserved; trailing blank lines stay after the inserted line (tests).
+- *Hostile `started` value (X1).* `started` is parsed by `parseDateTime` like `target`, so it inherits its input limits. A far-future `started` makes the timer display more than its stated `duration` (a correctness issue for A5, no safety impact), and is not capped; see R-2 for the related duration bound.
+- *Listener and timer lifetime (V-7).* The click listener lives on an element owned by the render child; the interval started after Start is guarded so it cannot start once the block has been unloaded, and is stopped by `stop()`.
+**Who/impact.** Only a user who clicks Start/Reset on their own note, so impact is limited to that note's block. In a synced vault the edit propagates like any manual edit.
+**Evidence.** `tests/block-editor.spec.ts`, `tests/block-state.spec.ts`, and the persistence cases in `tests/components/timer-renderer.spec.ts` (CRLF, nested fence, stale body, missing file/section info, write failure, unload mid-click, double click).
+**Recommendation.** R-9.
+
+---
 
 ### E-1 — Third-party GitHub Actions: pinned by commit SHA, with Dependabot to keep them current
 
@@ -275,6 +303,7 @@ None identified. There is no authentication, identity, or callback surface.
 |---|---|---|---|
 | H-1 | Config text rendered as HTML | Disproved | — |
 | H-4 | Format-string placeholder collision changes output | Disproved (cosmetic only) | — |
+| W-1 | Start/Reset edits the user's note (wrong target, stale range, hostile `started`) | Mitigated | Low |
 | T-1 | Uninstall scripts delete a path chosen by `manifest.json`'s `id` | Confirmed → Mitigated | Low |
 | E-3 | Release trigger and branch protection | Reasoned | Low–Medium |
 
@@ -282,14 +311,14 @@ None identified. There is no authentication, identity, or callback surface.
 None. No logging, no actions on the user's behalf.
 
 #### Information disclosure
-None. No network, storage, secrets or logging (§5.2).
+None. No network, plugin storage, secrets or logging (§5.2).
 
 #### Denial of service
 | ID | Title | Status | Rating |
 |---|---|---|---|
 | D-1 | YAML alias amplification via `String()` | Confirmed | Medium |
 | D-2 | Unbounded / non-finite durations never complete | Confirmed | Low |
-| D-3 | Interval/registry leak when blocks are discarded | Reasoned | Low |
+| D-3 | Interval/registry leak when blocks are discarded | Mitigated (1.2.24) | Low |
 
 #### Elevation of privilege
 | ID | Title | Status | Rating |
@@ -305,11 +334,13 @@ None. No network, storage, secrets or logging (§5.2).
 |---|---|
 | `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `dangerouslySetInnerHTML` / `document.write` / `srcdoc` / `eval` / `new Function` / `postMessage` / `window.open` / `MarkdownRenderer` / `child_process` in `src/` | **None** |
 | Network (`fetch`, `requestUrl`, `XMLHttpRequest`, `WebSocket`, `<img src>`, `<iframe>`, `<a href>`) in `src/` | **None** |
-| Persistence (`loadData`, `saveData`, `vault.*`, `localStorage`, file writes) in `src/` | **None** |
+| Persistence (`loadData`, `saveData`, `localStorage`, file writes) in `src/` | **None** |
+| Vault writes (`vault.process`) in `src/` — *added in 1.3.0* | 1 — `block-state.ts`; user-triggered only, writes a plugin-generated `started:` line (W-1) |
 | `require('electron')` / `shell.openExternal` / protocol handler | **None** |
 | `new Notice(...)` | 1 — `timer-renderer.ts:88`, argument is a template string containing `config.title`; `Notice` with a string sets text, not HTML (AS-2) |
 | `container.createEl(..., {text})` / `setText` with config-derived values | 8 — `timer-renderer.ts:24,46,62,77,81,114` (title, target date, error text, formatted time, status); the remaining `createEl` calls (`:29,33`) set only a class; all use the `text` option / `setText`, never `innerHTML` |
-| `window.setInterval` | 1 — `timer-renderer.ts:96` (see D-3) |
+| `window.setInterval` | 1 — `timer-renderer.ts` (`startTicking`); stopped by `stop()`, on expiry and on Reset, owned by `CountdownRenderChild` (D-3 fixed) |
+| `addEventListener` — *added in 1.3.0* | 1 — Start/Reset button `click` in `timer-renderer.ts`; on an element owned by the block (W-1) |
 | `yaml.load` | 1 — `config-parser.ts:24`, `schema: yaml.JSON_SCHEMA` |
 | `new RegExp(...)` built from input | 1 — `timer-formatter.ts:84`, but the pattern is a constant placeholder, not user input |
 
@@ -347,7 +378,8 @@ None. No network, storage, secrets or logging (§5.2).
 | Parser results are discriminated unions (`valid: true/false`); invalid input renders an error box, not an exception | `src/types.ts`, `main.ts:28-31` | Crashes from malformed input |
 | Duration grammar is a strict regex (`^(\d+[dhms])+$`), duplicate/out-of-order units rejected | `duration-parser.ts:30-61` | Malformed durations (not their magnitude — see D-2) |
 | All config-derived text goes through `text:` / `setText` | `timer-renderer.ts` | H-1, markup injection |
-| Timers are stopped on plugin unload | `main.ts:17-22` | Leaks across plugin disable (not across re-render — D-3) |
+| Each block's timer is owned by a `MarkdownRenderChild` and stopped when Obsidian unloads the block or the plugin | `countdown-render-child.ts`, `main.ts` | D-3 (re-render and unload leaks) |
+| Note edits only on user click; fence, range and body-equality checks before writing; atomic `vault.process`; only a plugin-generated ISO line is written | `block-editor.ts`, `block-state.ts` | W-1, A6 |
 | `eslint-plugin-obsidianmd` recommended rules, `typescript-eslint`, strict `tsc` | `eslint.config.js`, `tsconfig.json` | Obsidian-API misuse, unsafe patterns |
 | Unit tests for parsers, formatter, renderer, settings tab | `tests/` | Regressions in V-1…V-4 behaviours |
 | CI uses `pull_request` (not `pull_request_target`); `contents: read` | `ci.yml` | Fork-secret exposure |
@@ -365,11 +397,11 @@ None. No network, storage, secrets or logging (§5.2).
 |---|---|---|
 | V-1 | `parseConfig` finishes in bounded time and memory for any input of a given length, including YAML with aliases | **VIOLATED** (D-1) |
 | V-2 | A parsed duration is finite and below a sane maximum, or is rejected with an error | **VIOLATED** (D-2) |
-| V-3 | Only `title`, `target`, `duration`, `format` are read from the block; unknown keys are ignored | **Holds** (code); no test for `__proto__` yet |
+| V-3 | Only `title`, `target`, `duration`, `started` (duration timers only), `format` are read from the block; unknown keys are ignored | **Holds** (code); no test for `__proto__` yet |
 | V-4 | No config-derived string is rendered as HTML or used as a URL | **Holds** (§5.2) |
 | V-5 | The plugin makes no network requests | **Holds** (§5.2); not enforced by a test |
-| V-6 | The plugin persists nothing and stores no secrets | **Holds** (§5.2); not enforced by a test |
-| V-7 | Every interval started by `renderTimer` is stopped when its element is discarded or the plugin unloads | Unload **Holds**; element removal **VIOLATED** (D-3) |
+| V-6 | The plugin keeps no data of its own (no `loadData`/`saveData`) and stores no secrets; its only write is the user-triggered `started:` line in the clicked block, containing only a plugin-generated timestamp (W-1) | **Holds** (§5.2); write guards unit-tested; not enforced by a grep-style test |
+| V-7 | Every interval started by `renderTimer` is stopped when its element is discarded or the plugin unloads | **Holds** since 1.2.24 (D-3); unit-tested, not exercised in real Obsidian |
 | V-8 | Release artifacts are built only from reviewed `master` code with minimal-scope credentials and have provenance | **Partly enforced**: SHA-pinned actions, no persisted credentials, `ignore-scripts`; provenance and branch protection **Not enforced** (E-2, E-3) |
 | V-9 | Workflows never use `pull_request_target` with untrusted checkout, and grant least privilege per job | **Holds** |
 | V-10 | The install/uninstall scripts only touch `<vault>/.obsidian/plugins/<valid-id>` and `community-plugins.json` | **Holds** for the shell scripts (PoC-3); PowerShell **untested** (H-7) |
@@ -382,12 +414,13 @@ None. No network, storage, secrets or logging (§5.2).
 |---|---|---|---|
 | R-1 | In `config-parser.ts`, only coerce scalar values: reject any `title`/`target`/`duration`/`format` that is not a string, number or boolean *before* calling `String()`; consider a small cap on `input.length` (e.g. 10 KB) and on title length. Upgrading `js-yaml` does not fix this (verified on 4.3.2) | S | D-1, V-1 |
 | R-2 | In `parseDuration`, reject values above a documented maximum (e.g. 100 years) and results that are not `Number.isFinite`; in `renderTimer`, treat `Number.isNaN(targetTime)` as an invalid configuration | S | D-2, V-2 |
-| R-3 | Stop timers when their element is gone: use `MarkdownRenderChild` (`ctx.addChild`) so `onunload` calls `stop()`, and remove the handle from `activeTimers`; or have `updateDisplay` stop itself when `!container.isConnected` | M | D-3, V-7 |
+| R-3 | Stop timers when their element is gone: use `MarkdownRenderChild` (`ctx.addChild`) so `onunload` calls `stop()`, and remove the handle from `activeTimers`; or have `updateDisplay` stop itself when `!container.isConnected` | M — **done in 1.2.24** | D-3, V-7 |
 | R-4 | Enable branch protection on `master` (require PR + CI, restrict who can push), consider tag protection, and review Dependabot SHA bumps | S | E-1, E-3 |
 | R-5 | Split release into a build job (read-only) and a publish job (write token, downloads the artifact); add `actions/attest-build-provenance` and publish `SHA256SUMS` | M | E-2, V-8 |
 | R-6 | Add a small CI job (or a Jest test) that runs `scripts/uninstall.sh` against a temp vault with a hostile `manifest.json` id, and run the PowerShell scripts once under `pwsh` | S | T-1, V-10, H-7 |
 | R-7 | Add tests for the invariants marked "not enforced by a test" (V-3 `__proto__`, V-5/V-6 via a grep-style test of `src/`) | S | V-3, V-5, V-6 |
 | R-8 | Add `npm audit --omit=dev --audit-level=high` as a CI job so runtime-dependency advisories fail the build | S | §5.4 gap, E-4 |
+| R-9 | Exercise Start/Reset in a real vault (reading view, Live Preview, CRLF note, note in a callout, synced vault) and consider capping `started` to "not later than now" | S | W-1 |
 
 ---
 
@@ -424,3 +457,4 @@ All PoCs are local, use fake data, and were run against the built modules or thr
 | Date | CODE_PIN | Mode | Reviewer | Summary |
 |---|---|---|---|---|
 | 2026-11-18 | `4c9642aacfcf5ed369254caee5a47d9c80369ee7` (v1.2.18) | CREATE | Claude Code (for @mpfilbin) | Initial model, produced in the same change that ports the install/release scripts and the CI/release workflows. 3 Confirmed (D-1, D-2, T-1), 3 Reasoned (D-3, E-2, E-3), 1 Mitigated (E-1), 1 Accepted (E-4), 6 hypotheses disproved or not found. No plugin source changed; `scripts/uninstall.*`/`install.*` were hardened (T-1). |
+| 2026-12-11 | `17dd15b019ada9441f988c5ee40c143195f04d8c` (v1.3.0, PR branch) | UPDATE | Claude Code (for @mpfilbin) | D-3 mitigated by `CountdownRenderChild` (R-3 done, V-7 now holds). New finding W-1 (Low, Mitigated): Start/Reset now edits the clicked note via `vault.process`; V-3 and V-6 reworded, new control and sink-inventory rows, new component C10 and asset A6, new recommendation R-9. No other threat, control or invariant changed. |

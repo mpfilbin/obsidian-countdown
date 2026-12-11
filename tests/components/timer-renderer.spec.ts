@@ -174,10 +174,10 @@ describe('TimerRenderer', () => {
 
       it('should display the target date in a readable format', () => {
         const container = createMockContainer();
-        // Use midday to avoid timezone edge cases
+        // Local midday, so the displayed date is the same in every timezone
         const config: CountdownConfig = {
           title: 'New Year Countdown',
-          target: new Date('2025-12-31T12:00:00Z'),
+          target: new Date(2025, 11, 31, 12, 0, 0),
         };
 
         renderTimer(container, config);
